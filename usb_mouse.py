@@ -7,6 +7,7 @@ change or movement, and doesn't allocate per report.'''
 
 from micropython import const
 import machine
+from time import ticks_ms, ticks_add, ticks_diff
 from usb.device.hid import HIDInterface
 
 _INTERFACE_PROTOCOL_MOUSE = const(0x02)
@@ -19,16 +20,23 @@ class MouseInterface(HIDInterface):
             _MOUSE_REPORT_DESC,
             protocol=_INTERFACE_PROTOCOL_MOUSE,
             interface_str=interface_str,
+            interval_ms=1,  # ask the host to collect reports every 1 ms
         )
         self._buf = bytearray(4)
 
-    def send_report(self, buttons, dx, dy, wheel):
+    def send_report(self, buttons, dx, dy, wheel, timeout_ms=0):
         '''Sends buttons (bit 0 left, 1 right, 2 middle), movement and wheel
         detents (positive scrolls up).  dx, dy and wheel must be in
-        -127..127.  Returns False if the report couldn't be sent.'''
+        -127..127.  Returns False if the report couldn't be sent, e.g. the
+        last one is still waiting for the host after timeout_ms.  By default
+        it doesn't wait at all, since waiting stalls the main loop: the
+        caller should send it again next tick.'''
         # Wait for the last report to go out before changing the buffer it's
         # being sent from.  busy() is False when the host isn't connected.
+        deadline = ticks_add(ticks_ms(), timeout_ms)
         while self.busy():
+            if ticks_diff(deadline, ticks_ms()) <= 0:
+                return False
             machine.idle()
         buf = self._buf
         buf[0] = buttons

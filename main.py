@@ -43,7 +43,7 @@ PERIOD_US = PERIOD_MS * 1000
 
 # PERIOD_US = 1_000_000  # 1 Hz
 DEBUG_INTERVAL = 30_000_000  # 30 seconds
-DEBUG_PRINT = True
+DEBUG_PRINT = False
 # Lock the heap around each tick, so anything that allocates raises a
 # MemoryError at the offending line.  For development only: it crashes the
 # keyboard on the first allocation, and must be off when DEBUG_PRINT is on.
@@ -58,6 +58,15 @@ BATTERY_DIVIDER = 2
 BATTERY_INTERVAL = 60_000_000  # 60 seconds
 
 NUM_EVENTS = 9  # max simultaneous events (keys / chords held)
+
+# Ticks that take longer than this print how long each part took, to find
+# what's stalling the loop.  The times are kept every tick, in TICK_T:
+# 0 tick start, 1..len(INPUTS) after each input module, then after the event
+# handling, send_keys and send_mouse.
+SLOW_TICK_US = 15_000
+# If the loop falls this far behind schedule, it restarts the schedule.
+RESYNC_US = 50_000
+TICK_T = array.array('i', [0] * 8)
 
 # Returned by lookups for key combinations not in the keymap.  A module level
 # constant, so a new tuple isn't built for every lookup.
@@ -118,6 +127,11 @@ class InputState:
         self.mouse_enable = 0
         self.mouse_scaler = MouseScaler()  # smoothing and speed
         self.mouse_buttons = 0      # mouse buttons in the last report
+        # Movement that couldn't be sent yet, because the last report was
+        # still waiting for the host or it was over the -127..127 limit.
+        self.mouse_carry_x = 0
+        self.mouse_carry_y = 0
+        self.mouse_carry_wheel = 0
         self.mouse_key_rem_x = 0    # mouse key movement left over, 1/16 px
         self.mouse_key_rem_y = 0
         self.default_layer = 0      # set by DF(n)
@@ -178,8 +192,13 @@ def tick(input_state):
     keeb = input_state.keyboard
 
     # Update all input modules:
+    tick_t = TICK_T
+    tick_t[0] = ticks_us()
+    n = 1
     for im in INPUTS:
         im.update_state()
+        tick_t[n] = ticks_us()
+        n += 1
 
     # Smooth and scale the analog mouse movement.  It's sent with the mouse
     # keys at the end of the tick.
@@ -216,8 +235,11 @@ def tick(input_state):
 
     if not input_state.ensure_current_event():
         # Every event is in use, so new presses wait until one is released.
+        tick_t[5] = ticks_us()
         send_keys(input_state, keeb)
+        tick_t[6] = ticks_us()
         send_mouse(input_state, mouse)
+        tick_t[7] = ticks_us()
         return
     current_event = input_state.current_event
 
@@ -319,8 +341,23 @@ def tick(input_state):
         if DEBUG_PRINT:
             print("Event queued:", current_event.action)
 
+    tick_t[5] = ticks_us()
     send_keys(input_state, keeb)
+    tick_t[6] = ticks_us()
     send_mouse(input_state, mouse)
+    tick_t[7] = ticks_us()
+
+
+def report_slow_tick(loop_start):
+    '''Prints how long each part of a slow tick took, in us.  Only called
+    for slow ticks, so it's okay that it allocates.'''
+    t = TICK_T
+    print("SLOW TICK", ticks_diff(t[7], loop_start), "us:",
+          "before tick", ticks_diff(t[0], loop_start),
+          "inputs", [ticks_diff(t[n], t[n - 1]) for n in range(1, 5)],
+          "events", ticks_diff(t[5], t[4]),
+          "send_keys", ticks_diff(t[6], t[5]),
+          "send_mouse", ticks_diff(t[7], t[6]))
 
 
 def send_keys(input_state, keeb):
@@ -347,13 +384,18 @@ def send_keys(input_state, keeb):
         print("Failed to send keys:", input_state.send_keys[:send_keys_num])
 
 
+def _clamp(v, limit):
+    '''Clamps v to -limit..limit.'''
+    if v < -limit:
+        return -limit
+    if v > limit:
+        return limit
+    return v
+
+
 def _clamp127(v):
     '''Clamps v to the -127..127 a mouse report allows.'''
-    if v < -127:
-        return -127
-    if v > 127:
-        return 127
-    return v
+    return _clamp(v, 127)
 
 
 def mouse_key_speed(event):
@@ -419,13 +461,29 @@ def send_mouse(input_state, mouse):
         input_state.mouse_key_rem_x = 0
         input_state.mouse_key_rem_y = 0
 
+    dx += input_state.mouse_carry_x
+    dy += input_state.mouse_carry_y
+    wheel += input_state.mouse_carry_wheel
     if buttons != input_state.mouse_buttons or dx or dy or wheel:
-        # Only remember the buttons once sent, so a failed send is retried.
-        if mouse.send_report(buttons, _clamp127(dx), _clamp127(dy),
-                             _clamp127(wheel)):
+        send_dx = _clamp127(dx)
+        send_dy = _clamp127(dy)
+        send_wheel = _clamp127(wheel)
+        # This doesn't wait for the last report to be collected by the host,
+        # since that stalled the loop.  If it's still waiting, everything is
+        # sent next tick instead.  Buttons are remembered only once sent.
+        if mouse.send_report(buttons, send_dx, send_dy, send_wheel):
             input_state.mouse_buttons = buttons
-        elif DEBUG_PRINT:
-            print("Failed to send mouse report")
+            dx -= send_dx
+            dy -= send_dy
+            wheel -= send_wheel
+        # Don't let a disconnected host build up a huge jump.
+        input_state.mouse_carry_x = _clamp(dx, 1000)
+        input_state.mouse_carry_y = _clamp(dy, 1000)
+        input_state.mouse_carry_wheel = _clamp(wheel, 127)
+    else:
+        input_state.mouse_carry_x = 0
+        input_state.mouse_carry_y = 0
+        input_state.mouse_carry_wheel = 0
 
 
 def report_battery(adc):
@@ -499,6 +557,7 @@ def main():
     slack_avg = 0
     slack_min = PERIOD_US
     while True:
+        loop_start = ticks_us()
         if ticks_diff(next_debug_t, ticks_us()) <= 0:
             next_debug_t = ticks_add(ticks_us(), DEBUG_INTERVAL)
             print("Tick slack avg/min (us):", slack_avg, slack_min)
@@ -523,8 +582,14 @@ def main():
                 heap_unlock()
         else:
             tick(input_state)
+        if ticks_diff(TICK_T[7], loop_start) > SLOW_TICK_US:
+            report_slow_tick(loop_start)
         next_t = ticks_add(next_t, PERIOD_US)
         slack = ticks_diff(next_t, ticks_us())
+        if slack < -RESYNC_US:
+            # Far behind schedule, e.g. after a stall.  Start the schedule
+            # over rather than running ticks back to back to catch up.
+            next_t = ticks_us()
         slack_avg += (slack - slack_avg) >> 4
         if slack < slack_min:
             slack_min = slack
