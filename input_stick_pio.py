@@ -50,13 +50,21 @@ class InputModule(InputModule):
         self.CAP_SENSE_PIN = Pin(self.CAP_SENSE_PIN_NUM, Pin.IN, Pin.PULL_DOWN)
         self.SM_FREQ = freq()
 
-        # Touch thresholds on the raw reading, with hysteresis.  These are
-        # fixed rather than relative to a learned baseline, since a thumb
-        # hovering nearby pulled the baseline up until touches didn't count.
-        # Untouched reads ~2340, touched ~2580.  To tune, turn on DEBUG_PRINT
-        # in main.py and watch the "cap value" lines while hovering/touching.
-        self.CAP_ON = 2480             # touched above this
-        self.CAP_OFF = 2420            # released below this
+        # Touch is detected at fixed offsets above a learned untouched
+        # baseline, with hysteresis.  The raw readings shift between power
+        # cycles (untouched ~2300-2345), but touch reads ~+100-200 over it and
+        # a hovering thumb ~+90.  The baseline follows drops quickly, but
+        # only rises slowly and from readings close to it, so a hovering
+        # thumb can't pull it up until touches stop counting.  To tune, turn
+        # on DEBUG_PRINT in main.py and watch the "cap value" lines while
+        # hovering/touching.
+        self.CAP_ON = 110              # touched above baseline + this
+        self.CAP_OFF = 70              # released below baseline + this
+        self.CAP_LEARN_BAND = 20       # baseline only rises from readings
+                                       # within this much above it,
+        self.CAP_RISE_TICKS = 50       # by 1 every this many readings
+        self._cap_base = 0             # 0 until the first reading
+        self._cap_rise = 0
         self.cap_value = 0             # latest averaged reading, for debugging
         self._debug_ticks = 0
 
@@ -216,7 +224,7 @@ class InputModule(InputModule):
 
     def update_touch_state(self):
         '''Averages any readings in the cap pio fifo and compares that to the
-        touch thresholds to update LAST_TOUCH_STATE.'''
+        learned baseline to update LAST_TOUCH_STATE.'''
         total = 0
         count = 0
         while self.SM.rx_fifo():
@@ -227,17 +235,32 @@ class InputModule(InputModule):
         value = total // count
         self.cap_value = value
 
+        base = self._cap_base
+        if not base:
+            base = value
+        if value < base:
+            # Follow drops quickly, which also recovers from a touch at boot.
+            base += (value - base) >> 2
+        elif value <= base + self.CAP_LEARN_BAND:
+            # Slowly track drift (temperature, etc) while untouched.
+            self._cap_rise += 1
+            if self._cap_rise >= self.CAP_RISE_TICKS:
+                self._cap_rise = 0
+                base += 1
+        self._cap_base = base
+
         was_touched = self.LAST_TOUCH_STATE
         if was_touched:
-            self.LAST_TOUCH_STATE = value > self.CAP_OFF
+            self.LAST_TOUCH_STATE = value > base + self.CAP_OFF
         else:
-            self.LAST_TOUCH_STATE = value > self.CAP_ON
+            self.LAST_TOUCH_STATE = value > base + self.CAP_ON
 
         if self.debug_print:
             self._debug_ticks += 1
             if self.LAST_TOUCH_STATE != was_touched or self._debug_ticks >= 25:
                 self._debug_ticks = 0
-                self.print("cap value", value, "touched", self.LAST_TOUCH_STATE)
+                self.print("cap value", value, "baseline", base,
+                           "touched", self.LAST_TOUCH_STATE)
 
     def update_state(self):
         '''update_state is a standard function in input modules.
