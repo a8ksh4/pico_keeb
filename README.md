@@ -17,17 +17,15 @@ What Works:
 * Layers
 * Dual function hold/tap keys
 * Chording
-* Mouse emulation
-* Analog joystick mouse and accelerometer fine mouse movement.
-* Encoder wheels
+* Mouse emulation, with mouse keys that move a pixel per tap and accelerate when held
+* Analog joystick mouse, enabled by a capacitive touch sensor on the stick, and accelerometer fine mouse movement.
+* Encoder wheel scrolling
 * WIP allignment with QMK key names.
 * Only memory churn when debug mode is off is print statements driving battery reporting to serial.
 
 What Needs to be done and features want-list:
-* Input stick pio module needs tuning changed away from rolling avg to static value as mouse jenks out if you hover over it for a few seconds and mis-caliwrate it.
 * Nice things for making this easy for other people to use.
 * Artsio keymap example.
-* Fix mouse wheel behavior for encoder wheel.
 * Gamepad emulation and 'game mode' layer enabled with chording disabled for minimum latency.
 * Add keymap validation at startup.  Make sure all given keycodes are valid and all given layers exist in keymap.
 * Also intending to add T9 style predictive typing support. Curious if a fully functional ~15% keyboard can be practical for linux command line and programming operation.

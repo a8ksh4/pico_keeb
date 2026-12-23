@@ -95,8 +95,9 @@ _CHORDS = (
 **Mod tap:** `MT(mod, key)`
 
 **Mouse:** `MS_BTN1` (left), `MS_BTN2` (right), `MS_BTN3` (middle),
-`MS_UP` `MS_DOWN` `MS_LEFT` `MS_RGHT`. Pointer speed is `MOUSE_KEY_SPEED` in
-`main.py`. The wheel keys (`MS_WHLU`, `MS_WHLD`) aren't supported yet.
+`MS_UP` `MS_DOWN` `MS_LEFT` `MS_RGHT`. A tap moves 1 pixel, and holding
+speeds up, set by the `MOUSE_KEY_*` settings in `main.py`. The wheel keys
+(`MS_WHLU`, `MS_WHLD`) aren't supported yet.
 
 **Single characters:** `` ` `` `-` `=` `[` `]` `\` `;` `'` `,` `.` `/` and
 space, plus their shifted versions `~ ! @ # $ % ^ & * ( ) _ + { } | : " < > ?`

@@ -63,8 +63,18 @@ NUM_EVENTS = 9  # max simultaneous events (keys / chords held)
 # constant, so a new tuple isn't built for every lookup.
 _NO_ACTION = (None, None, None, None, None, 0, 0)
 
-# Mouse keys (MS_UP, ...) move the pointer this many pixels per tick.
-MOUSE_KEY_SPEED = 4  # 400 px/s at 100 Hz
+# Mouse keys (MS_UP, ...) move 1 pixel when pressed, so taps give pixel
+# level moves.  Held past MOUSE_KEY_DELAY_MS, they move from MIN to MAX
+# speed (pixels per tick) over MOUSE_KEY_ACCEL_MS.
+MOUSE_KEY_DELAY_MS = 200
+MOUSE_KEY_MIN_SPEED = 1    # 100 px/s at 100 Hz
+MOUSE_KEY_MAX_SPEED = 16   # 1600 px/s at 100 Hz
+MOUSE_KEY_ACCEL_MS = 1000
+# The same in ticks, and speeds in 1/16 px, so the ramp is smooth.
+_MK_DELAY = MOUSE_KEY_DELAY_MS // PERIOD_MS
+_MK_ACCEL = MOUSE_KEY_ACCEL_MS // PERIOD_MS
+_MK_MIN = MOUSE_KEY_MIN_SPEED << 4
+_MK_MAX = MOUSE_KEY_MAX_SPEED << 4
 # Flip the scroll direction of the encoder wheel.
 WHEEL_INVERT = False
 
@@ -82,6 +92,7 @@ class KeyboardEvent:
         self.start_time = None
         self.oneshot = False
         self.action = None
+        self.move_ticks = 0  # ticks a mouse movement key has been sent
 
     def cleanup(self):
         '''Resets the event for reuse.'''
@@ -94,6 +105,7 @@ class KeyboardEvent:
         self.is_held = False
         self.oneshot = False
         self.action = None
+        self.move_ticks = 0
 
 
 class InputState:
@@ -106,6 +118,8 @@ class InputState:
         self.mouse_enable = 0
         self.mouse_scaler = MouseScaler()  # smoothing and speed
         self.mouse_buttons = 0      # mouse buttons in the last report
+        self.mouse_key_rem_x = 0    # mouse key movement left over, 1/16 px
+        self.mouse_key_rem_y = 0
         self.default_layer = 0      # set by DF(n)
         self.mouse = MouseInterface()
         self.keyboard = KeyboardInterface()
@@ -342,6 +356,23 @@ def _clamp127(v):
     return v
 
 
+def mouse_key_speed(event):
+    '''Returns how far a held mouse movement key moves this tick, in 1/16 px,
+    and counts the tick.  1 px on the first tick, then nothing until the
+    delay is over, then speeding up from min to max.'''
+    t = event.move_ticks
+    if t < _MK_ACCEL + _MK_DELAY:  # stop counting at max speed, no big ints
+        event.move_ticks = t + 1
+    if t == 0:
+        return 16
+    if t < _MK_DELAY:
+        return 0
+    t -= _MK_DELAY
+    if t >= _MK_ACCEL:
+        return _MK_MAX
+    return _MK_MIN + (_MK_MAX - _MK_MIN) * t // _MK_ACCEL
+
+
 def send_mouse(input_state, mouse):
     '''Sends one mouse report with the analog movement (stick, gyro, already
     scaled at the start of the tick), the wheel, and the buttons and movement
@@ -350,6 +381,8 @@ def send_mouse(input_state, mouse):
     dx = input_state.mouse_x
     dy = input_state.mouse_y
     wheel = -input_state.wheel if WHEEL_INVERT else input_state.wheel
+    key_dx = 0  # mouse key movement, in 1/16 px
+    key_dy = 0
     for event in input_state.events:
         if not event.active or event.action is None:
             continue
@@ -358,14 +391,33 @@ def send_mouse(input_state, mouse):
         if kind == MS_BTN:
             buttons |= 1 << arg
         elif kind == MS_MOVE:
+            speed = mouse_key_speed(event)
             if arg == 0:
-                dy -= MOUSE_KEY_SPEED
+                key_dy -= speed
             elif arg == 1:
-                dy += MOUSE_KEY_SPEED
+                key_dy += speed
             elif arg == 2:
-                dx -= MOUSE_KEY_SPEED
+                key_dx -= speed
             else:
-                dx += MOUSE_KEY_SPEED
+                key_dx += speed
+
+    # Mouse key movement is in 1/16 px.  Carry the remainder to the next tick
+    # so slow speeds still add up, or drop it once the keys are released.
+    if key_dx or key_dy:
+        key_dx += input_state.mouse_key_rem_x
+        key_dy += input_state.mouse_key_rem_y
+        # On magnitudes, since >> rounds negative values away from 0.
+        px = (key_dx if key_dx > 0 else -key_dx) >> 4
+        py = (key_dy if key_dy > 0 else -key_dy) >> 4
+        px = px if key_dx > 0 else -px
+        py = py if key_dy > 0 else -py
+        input_state.mouse_key_rem_x = key_dx - (px << 4)
+        input_state.mouse_key_rem_y = key_dy - (py << 4)
+        dx += px
+        dy += py
+    else:
+        input_state.mouse_key_rem_x = 0
+        input_state.mouse_key_rem_y = 0
 
     if buttons != input_state.mouse_buttons or dx or dy or wheel:
         # Only remember the buttons once sent, so a failed send is retried.

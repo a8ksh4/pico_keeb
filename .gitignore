@@ -2,3 +2,4 @@ System*
 *.txt
 .idea
 OLD
+__pycache__/
