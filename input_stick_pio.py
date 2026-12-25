@@ -97,6 +97,8 @@ class InputModule(InputModule):
         self.y_raw = 0
         self.stick_x = 0
         self.stick_y = 0
+        self.game_x = 0
+        self.game_y = 0
 
     def get_num_keys(self):
         '''Tells the main program how many keys this module handles
@@ -164,16 +166,23 @@ class InputModule(InputModule):
         Rescales so output starts from 0 at the deadzone edge rather than
         jumping to dz, then squares it, so small deflections give fine
         control and full deflection is still full speed.  Sets
-        self.stick_x/y.'''
+        self.stick_x/y, and self.game_x/y without the squaring (-256..256),
+        for the gamepad, since games have their own response curves.'''
         dz = self.X_DZ if self.X_DZ > self.Y_DZ else self.Y_DZ
         r = self._isqrt(x * x + y * y)
         if r <= dz:
             self.stick_x = 0
             self.stick_y = 0
+            self.game_x = 0
+            self.game_y = 0
             return
         a = (r - dz) * 256 // (256 - dz)
         if a > 256:
             a = 256
+        gx = (x if x > 0 else -x) * a // r
+        gy = (y if y > 0 else -y) * a // r
+        self.game_x = gx if x > 0 else -gx
+        self.game_y = gy if y > 0 else -gy
         a = a * a >> 8
         # Scale each axis by a / r, on magnitudes so negative values
         # don't round further from 0 than positive ones.
@@ -273,6 +282,8 @@ class InputModule(InputModule):
         self.get_stick_mouse_state(touched)
         self.state.mouse_x += self.stick_x
         self.state.mouse_y += self.stick_y
+        self.state.game_x = self.game_x
+        self.state.game_y = self.game_y
         self.state.mouse_enable = 1 if touched or clicked else 0
 
         #We might be working on bit n of up to 32 bits in STATE.keys,

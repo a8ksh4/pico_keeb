@@ -15,6 +15,11 @@ from usb.device.keyboard import KeyCode
 #   Modified key:    'LSFT(8)' or 'S(8)'    shift + 8, also C(), A(), G()
 #   Mouse keys:      'MS_BTN1'..'MS_BTN3', 'MS_UP', 'MS_DOWN', 'MS_LEFT',
 #                    'MS_RGHT'
+#   Gamepad (game layer only): 'GP_A', 'GP_B', 'GP_X', 'GP_Y', 'GP_LB',
+#                    'GP_RB', 'GP_LT', 'GP_RT', 'GP_SELECT', 'GP_START',
+#                    'GP_GUIDE', 'GP_C_UP', 'GP_C_DOWN', 'GP_C_LEFT',
+#                    'GP_C_RIGHT', and the d-pad 'GP_UP', 'GP_DOWN',
+#                    'GP_LEFT', 'GP_RIGHT'
 # Single character shortcuts like '*' or '?' work too (see _ALIASES).
 
 # Special actions (not keyboard keys) are ints >= 0x100: the kind in the high
@@ -25,11 +30,22 @@ MO = 0x100       # momentary layer, arg = layer
 DF = 0x200       # set default layer, arg = layer
 MS_BTN = 0x300   # mouse button, arg = 0 left, 1 right, 2 middle
 MS_MOVE = 0x400  # mouse movement, arg = 0 up, 1 down, 2 left, 3 right
+GP_BTN = 0x500   # gamepad button, arg = button bit (usb_gamepad.BUTTON_*)
+GP_HAT = 0x600   # gamepad d-pad, arg = 0 up, 1 down, 2 left, 3 right
 
 _SPECIAL_NAMES = {
     'MS_BTN1': MS_BTN | 0, 'MS_BTN2': MS_BTN | 1, 'MS_BTN3': MS_BTN | 2,
     'MS_UP': MS_MOVE | 0, 'MS_DOWN': MS_MOVE | 1,
     'MS_LEFT': MS_MOVE | 2, 'MS_RGHT': MS_MOVE | 3,
+    # Gamepad button bits match usb_gamepad.BUTTON_*.
+    'GP_A': GP_BTN | 0, 'GP_B': GP_BTN | 1, 'GP_Y': GP_BTN | 3,
+    'GP_X': GP_BTN | 4, 'GP_LB': GP_BTN | 6, 'GP_RB': GP_BTN | 7,
+    'GP_LT': GP_BTN | 8, 'GP_RT': GP_BTN | 9, 'GP_SELECT': GP_BTN | 10,
+    'GP_START': GP_BTN | 11, 'GP_GUIDE': GP_BTN | 12,
+    'GP_C_UP': GP_BTN | 16, 'GP_C_DOWN': GP_BTN | 17,
+    'GP_C_LEFT': GP_BTN | 18, 'GP_C_RIGHT': GP_BTN | 19,
+    'GP_UP': GP_HAT | 0, 'GP_DOWN': GP_HAT | 1,
+    'GP_LEFT': GP_HAT | 2, 'GP_RIGHT': GP_HAT | 3,
 }
 
 # QMK names that differ from the usb.device.keyboard KeyCode names.  Names

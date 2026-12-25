@@ -17,12 +17,13 @@ from input import MouseScaler
 import keymap_tallcan as KEYMAP
 LOOKUP = KEYMAP.LOOKUP
 # Kinds of special actions in the lookup table (see keymap_utils.py).
-from keymap_utils import MO, DF, MS_BTN, MS_MOVE
+from keymap_utils import MO, DF, MS_BTN, MS_MOVE, GP_BTN, GP_HAT
 
 # import pyb
 # pyb.usb_mode("VCP+HID", hid=pyb.hid_keyboard)
 import usb.device
 from usb_mouse import MouseInterface
+from usb_gamepad import GamepadInterface, HAT_CENTER
 from usb.device.keyboard import KeyboardInterface, KeyCode, LEDCode
 
 from time import sleep, ticks_us, ticks_add, ticks_diff
@@ -31,6 +32,7 @@ from micropython import const, mem_info, heap_lock, heap_unlock
 
 INPUTS = [input_encoder_pio, input_stick_pio,
           input_matrix_pio, input_adxl]
+GYRO = None  # the input_adxl module object, set in main()
 # If pio machines are too many instructions, different
 # clocks, ..., they need to be on separate pio blocks.
 PIO_MAP = [0, 4, 2, None]
@@ -87,6 +89,22 @@ _MK_MAX = MOUSE_KEY_MAX_SPEED << 4
 # Flip the scroll direction of the encoder wheel.
 WHEEL_INVERT = False
 
+# The game layer (KEYMAP.GAME_LAYER) skips the event, chord and hold handling
+# and the gyro, and sends its keys straight to the USB gamepad, at a faster
+# tick for low latency.
+GAME_LAYER = KEYMAP.GAME_LAYER
+GAME_PERIOD_US = 2000  # 500 Hz
+# Game layer keys: {key bit: action}, for GP_BTN, GP_HAT and DF actions.
+GAME_ACTIONS = {bits: entry[0] for bits, entry in LOOKUP[GAME_LAYER].items()
+                if entry[0] is not None and not bits & (bits - 1)}
+# Hat switch value for each combination of d-pad keys held, indexed by
+# up | down << 1 | left << 2 | right << 3.  Opposite directions cancel.
+_HAT_DIRS = {(0, -1): 0, (1, -1): 1, (1, 0): 2, (1, 1): 3,
+             (0, 1): 4, (-1, 1): 5, (-1, 0): 6, (-1, -1): 7}
+HAT_TABLE = bytes(_HAT_DIRS.get((((i >> 3) & 1) - ((i >> 2) & 1),
+                                 ((i >> 1) & 1) - (i & 1)), HAT_CENTER)
+                  for i in range(16))
+
 
 class KeyboardEvent:
     '''We pre-allocate a few of these at start and use them to associate
@@ -135,8 +153,21 @@ class InputState:
         self.mouse_key_rem_x = 0    # mouse key movement left over, 1/16 px
         self.mouse_key_rem_y = 0
         self.default_layer = 0      # set by DF(n)
+        # Buttons to ignore until they're released, like the key that
+        # switched out of the game layer, so it doesn't act again.
+        self.ignore_buttons = 0
+        self.game_x = 0             # stick for the gamepad, -256..256
+        self.game_y = 0
+        self.in_game = False        # the game layer was active last tick
+        self.game_last_buttons = 0  # keys held last game tick
+        # Gamepad report (buttons, hat, x, y), the last one sent, and
+        # whether that's valid (nothing sent since entering the game layer).
+        self.gamepad_report = array.array('i', [0] * 4)
+        self.gamepad_sent = array.array('i', [0] * 4)
+        self.gamepad_sent_valid = False
         self.mouse = MouseInterface()
         self.keyboard = KeyboardInterface()
+        self.gamepad = GamepadInterface()
         # A fixed pool of events.  Events are marked active rather than moved
         # between lists, since list append/pop/remove can reallocate.
         self.events = tuple(KeyboardEvent() for _ in range(NUM_EVENTS))
@@ -191,14 +222,27 @@ def tick(input_state):
     mouse = input_state.mouse
     keeb = input_state.keyboard
 
-    # Update all input modules:
+    game = input_state.default_layer == GAME_LAYER
+
+    # Update all input modules.  The gyro isn't used in the game layer.
     tick_t = TICK_T
     tick_t[0] = ticks_us()
     n = 1
     for im in INPUTS:
-        im.update_state()
+        if not (game and im is GYRO):
+            im.update_state()
         tick_t[n] = ticks_us()
         n += 1
+
+    ignore = input_state.ignore_buttons
+    if ignore:
+        ignore &= input_state.buttons  # stop ignoring released keys
+        input_state.ignore_buttons = ignore
+        input_state.buttons &= ~ignore
+
+    if game:
+        game_tick(input_state)
+        return
 
     # Smooth and scale the analog mouse movement.  It's sent with the mouse
     # keys at the end of the tick.
@@ -345,6 +389,92 @@ def tick(input_state):
     send_keys(input_state, keeb)
     tick_t[6] = ticks_us()
     send_mouse(input_state, mouse)
+    tick_t[7] = ticks_us()
+
+
+def enter_game(input_state):
+    '''Switches to the game layer: drops all keyboard events and releases
+    every key and mouse button, since game_tick doesn't send them.'''
+    for event in input_state.events:
+        input_state.recycle_event(event)
+    input_state.current_event = None
+    send_keys(input_state, input_state.keyboard)
+    input_state.mouse.send_report(0, 0, 0, 0, timeout_ms=20)
+    input_state.mouse_buttons = 0
+    input_state.mouse_carry_x = 0
+    input_state.mouse_carry_y = 0
+    input_state.mouse_carry_wheel = 0
+    # Keys already held, like the one that switched here, aren't new presses.
+    input_state.game_last_buttons = input_state.buttons
+    input_state.gamepad_sent_valid = False
+    input_state.in_game = True
+
+
+def leave_game(input_state, key_bit):
+    '''Switches out of the game layer, centering the gamepad.'''
+    input_state.gamepad.send_report(0, HAT_CENTER, 0, 0, timeout_ms=20)
+    # The key that switched out is still held, and would act again.
+    input_state.ignore_buttons |= key_bit
+    input_state.in_game = False
+
+
+def _game_axis(v):
+    '''Scales the stick's -256..256 to the report's -127..127.'''
+    v = (v * 127) >> 8 if v > 0 else -((-v * 127) >> 8)
+    return _clamp127(v)
+
+
+def game_tick(input_state):
+    '''The game layer: each key maps straight to a gamepad button or d-pad
+    direction, with no events, chords or hold times, and the stick is the
+    gamepad's left stick.  A report is sent when anything changes.'''
+    if not input_state.in_game:
+        enter_game(input_state)
+    tick_t = TICK_T
+    tick_t[5] = ticks_us()
+    tick_t[6] = tick_t[5]
+
+    buttons = input_state.buttons
+    new = buttons & ~input_state.game_last_buttons
+    input_state.game_last_buttons = buttons
+    gp_buttons = 0
+    dpad = 0
+    b = buttons
+    while b:
+        bit = b & -b
+        b ^= bit
+        action = GAME_ACTIONS.get(bit)
+        if action is None:
+            continue
+        kind = action & 0xFF00
+        if kind == GP_BTN:
+            gp_buttons |= 1 << (action & 0xFF)
+        elif kind == GP_HAT:
+            dpad |= 1 << (action & 0xFF)
+        elif kind == DF and bit & new:
+            input_state.default_layer = action & 0xFF
+            leave_game(input_state, bit)
+            tick_t[7] = ticks_us()
+            return
+
+    report = input_state.gamepad_report
+    report[0] = gp_buttons
+    report[1] = HAT_TABLE[dpad]
+    report[2] = _game_axis(input_state.game_x)
+    report[3] = _game_axis(input_state.game_y)
+    sent = input_state.gamepad_sent
+    if (not input_state.gamepad_sent_valid or report[0] != sent[0]
+            or report[1] != sent[1] or report[2] != sent[2]
+            or report[3] != sent[3]):
+        # Doesn't wait for the host to collect the last report.  If it's
+        # still waiting, this is sent next tick instead.
+        if input_state.gamepad.send_report(report[0], report[1],
+                                           report[2], report[3]):
+            sent[0] = report[0]
+            sent[1] = report[1]
+            sent[2] = report[2]
+            sent[3] = report[3]
+            input_state.gamepad_sent_valid = True
     tick_t[7] = ticks_us()
 
 
@@ -495,7 +625,7 @@ def report_battery(adc):
 def main():
     '''Main program loop...'''
     # global INPUT_STATE
-    global INPUTS
+    global INPUTS, GYRO
 
     print("Get shapes of all inputs to build state shaps...")
     state_num_keys = 0
@@ -510,6 +640,7 @@ def main():
         print('    ', im.__name__, im_keys_num)
         state_num_keys += im_keys_num
     INPUTS = new
+    GYRO = INPUTS[3]  # input_adxl, skipped in the game layer
     print("  * State total keys:", state_num_keys)
 
 
@@ -519,9 +650,11 @@ def main():
     sleep(1)
     usb.device.get().init(input_state.keyboard,
                           input_state.mouse,
+                          input_state.gamepad,
                           builtin_driver=True)
     while not ( input_state.keyboard.is_open()
-                and input_state.mouse.is_open() ):
+                and input_state.mouse.is_open()
+                and input_state.gamepad.is_open() ):
         pass
     sleep(5)  # Wait for reconnect before continuiing...
     print("Mouse and keyboard are initialized...")
@@ -563,6 +696,7 @@ def main():
             print("Tick slack avg/min (us):", slack_avg, slack_min)
             slack_min = PERIOD_US
             print("Debug info:")
+            print("  * Layer:", input_state.default_layer)
             print("  * Active events:", sum(1 for e in input_state.events if e.active))
             print("  * Current event:", input_state.current_event)
             print("  * Buttons:", input_state.buttons)
@@ -584,7 +718,8 @@ def main():
             tick(input_state)
         if ticks_diff(TICK_T[7], loop_start) > SLOW_TICK_US:
             report_slow_tick(loop_start)
-        next_t = ticks_add(next_t, PERIOD_US)
+        next_t = ticks_add(next_t, GAME_PERIOD_US if input_state.in_game
+                           else PERIOD_US)
         slack = ticks_diff(next_t, ticks_us())
         if slack < -RESYNC_US:
             # Far behind schedule, e.g. after a stall.  Start the schedule

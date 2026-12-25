@@ -68,10 +68,12 @@ _KEYMAP = (
              '',    '',    'DF(5)',             'MS_BTN3',  'MS_BTN1', 'MS_BTN2',
      # stick touch
      ''),
-    # 5 - Game Layer has no chords or fancy stuff for fast response
-    ('', '',   'UP',   '',      '',   '',   '',   '',
-     '', 'LEFT','DOWN', 'RIGHT',      '',   '',   '',   '',
-         '',    '',  'DF(0)', '',    '',    '',
+    # 5 - Game Layer.  main.py handles this layer separately, as a USB
+    # gamepad: only GP_* keys and DF() work, with no chords or holds, for low
+    # latency.  The stick is the gamepad's left stick.
+    ('GP_START',  'GP_GUIDE', 'GP_UP',   '',          'GP_X', 'GP_Y', 'GP_C_UP',   'GP_C_RIGHT',
+     'GP_SELECT', 'GP_LEFT',  'GP_DOWN', 'GP_RIGHT',  'GP_A', 'GP_B', 'GP_C_LEFT', 'GP_C_DOWN',
+                  'GP_LT',    'GP_LB',   'DF(0)',     '',     'GP_RB', 'GP_RT',
      # stick touch
      ''),
 )
@@ -178,6 +180,7 @@ import keymap_utils as ku
 # from keymap_utils import *
 _ALIASES = ku.update_aliases(_MY_ALIASES)
 LOOKUP = ku.get_lookup_table(_CHORDS, _KEYMAP, _LAYOUT, _ALIASES, _GAME_LAYER)
+GAME_LAYER = _GAME_LAYER
 
 # CHORD_KEYS = ku.get_chording_keys(_CHORDS)
 # # CHORDS = ku.get_chords(_CHORDS

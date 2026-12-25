@@ -43,6 +43,12 @@ if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; the
     sudo loginctl enable-linger "$USER"
 fi
 
+# RetroArch button mapping for the game layer gamepad, if RetroArch is set up.
+if [ -d "$HOME/.config/retroarch" ]; then
+    install -Dm644 retroarch/pico_keeb_gamepad.cfg \
+        "$HOME/.config/retroarch/autoconfig/udev/pico_keeb_gamepad.cfg"
+fi
+
 systemctl --user daemon-reload
 systemctl --user enable tallcan-serial.service
 systemctl --user restart tallcan-serial.service

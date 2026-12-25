@@ -99,6 +99,12 @@ _CHORDS = (
 speeds up, set by the `MOUSE_KEY_*` settings in `main.py`. The wheel keys
 (`MS_WHLU`, `MS_WHLD`) aren't supported yet.
 
+**Gamepad (game layer only):** `GP_A` `GP_B` `GP_X` `GP_Y` `GP_LB` `GP_RB`
+`GP_LT` `GP_RT` `GP_SELECT` `GP_START` `GP_GUIDE`, the N64 C buttons
+`GP_C_UP` `GP_C_DOWN` `GP_C_LEFT` `GP_C_RIGHT`, and the d-pad `GP_UP`
+`GP_DOWN` `GP_LEFT` `GP_RIGHT`. The game layer (`_GAME_LAYER` in the keymap)
+only supports these and `DF()`, with no chords or holds.
+
 **Single characters:** `` ` `` `-` `=` `[` `]` `\` `;` `'` `,` `.` `/` and
 space, plus their shifted versions `~ ! @ # $ % ^ & * ( ) _ + { } | : " < > ?`
 

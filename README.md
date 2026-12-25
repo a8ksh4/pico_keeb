@@ -20,13 +20,13 @@ What Works:
 * Mouse emulation, with mouse keys that move a pixel per tap and accelerate when held
 * Analog joystick mouse, enabled by a capacitive touch sensor on the stick, and accelerometer fine mouse movement.
 * Encoder wheel scrolling
+* Gamepad game mode: the stick click switches to a layer that's a USB gamepad (buttons, d-pad, left stick), with no chords or holds and a faster tick for low latency.  `host/retroarch/` has a RetroArch autoconfig for it.
 * WIP allignment with QMK key names.
 * Only memory churn when debug mode is off is print statements driving battery reporting to serial.
 
 What Needs to be done and features want-list:
 * Nice things for making this easy for other people to use.
 * Artsio keymap example.
-* Gamepad emulation and 'game mode' layer enabled with chording disabled for minimum latency.
 * Add keymap validation at startup.  Make sure all given keycodes are valid and all given layers exist in keymap.
 * Also intending to add T9 style predictive typing support. Curious if a fully functional ~15% keyboard can be practical for linux command line and programming operation.
 

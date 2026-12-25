@@ -131,6 +131,8 @@ class TestInputState:
         self.mouse_x = 0
         self.mouse_y = 0
         self.mouse_enable = 0
+        self.game_x = 0
+        self.game_y = 0
 
     def clear_deltas(self):
         self.wheel = 0
